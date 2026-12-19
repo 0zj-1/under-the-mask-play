@@ -71,6 +71,12 @@ function createTouchPad(cv, items, threshold) {
         cv.setPointerCapture(e.pointerId);
         if(mode===2){pulses|=256;return}
         const [x,y]=point(e);
+        if(mode===3){
+            // Match the recorder's rewind button in the game's 1280 x 720 UI.
+            const u=x*1280/1200, v=y*720/675;
+            pulses |= (u>=690 && u<=800 && v>=626 && v<=672) ? 2048 : 256;
+            return;
+        }
         const button=items.find(o=>o.on && o.id!=='move' && Math.hypot(x-o.x,y-o.y)<=o.d/2);
         const move=items.find(o=>o.id==='move');
         if(button){
