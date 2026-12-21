@@ -1,9 +1,11 @@
 // 1200 x 675 design coordinates. The movement origin is always the initial contact.
 function createTouchPad(cv, items, threshold) {
     const g=cv.getContext('2d'), pressed=new Map();
-    const actions={attack:32, block:64, dash:128, use:256, pause:512, heal:1024};
+    const actions={jump:16, attack:32, block:64, dash:128, use:256, pause:512, heal:1024};
     let stick=null, pulses=0, held=0, mode=0;
+    let canUse=false, moviePointer=null, movieStart=0;
     const styles={
+    "jump": ["#68fff7","M2 12L12 2L22 12H16V21H8V12Z"],
     "move": [
         "#43fff6",
         ""
@@ -41,7 +43,7 @@ function createTouchPad(cv, items, threshold) {
         g.clearRect(0,0,1200,675);
         if(mode!==1)return;
         for(const o of items){
-            if(!o.on || (o.id==='move' && !stick))continue;
+            if(!o.on || (o.id==='use' && !canUse) || (o.id==='move' && !stick))continue;
             const [c,path]=styles[o.id], d=o.d, r=d/2;
             const down=Array.from(pressed.values()).includes(o.id);
             g.save();g.translate(o.id==='move'?stick.x:o.x,o.id==='move'?stick.y:o.y);
@@ -69,15 +71,25 @@ function createTouchPad(cv, items, threshold) {
     function down(e){
         if(!mode)return;
         cv.setPointerCapture(e.pointerId);
+        if(mode===4){
+            if(moviePointer===null){moviePointer=e.pointerId;movieStart=performance.now()}
+            return;
+        }
         if(mode===2){pulses|=256;return}
         const [x,y]=point(e);
+        if(mode===5){
+            // Combat lesson panel in Unity's 1280 x 720 UI.
+            const u=x*1280/1200, v=y*720/675;
+            pulses |= u>=210 && u<=1070 && v>=96 && v<=624 ? 256 : 65536;
+            return;
+        }
         if(mode===3){
             // Match the recorder's rewind button in the game's 1280 x 720 UI.
             const u=x*1280/1200, v=y*720/675;
             pulses |= (u>=690 && u<=800 && v>=626 && v<=672) ? 2048 : 256;
             return;
         }
-        const button=items.find(o=>o.on && o.id!=='move' && Math.hypot(x-o.x,y-o.y)<=o.d/2);
+        const button=items.find(o=>o.on && (o.id!=='use' || canUse) && o.id!=='move' && Math.hypot(x-o.x,y-o.y)<=o.d/2);
         const move=items.find(o=>o.id==='move');
         if(button){
             pressed.set(e.pointerId,button.id);
@@ -94,19 +106,20 @@ function createTouchPad(cv, items, threshold) {
         const [x,y]=point(e),dx=(x-stick.x)/stick.r,dy=(y-stick.y)/stick.r;
         const scale=stick.r*.64/Math.max(1,Math.hypot(dx,dy));
         stick.dx=dx*scale;stick.dy=dy*scale;
-        // Hysteresis prevents repeated jumps near threshold. Reject shallow diagonals.
-        const vertical=Math.abs(dy)>=threshold && Math.abs(dy)>=Math.abs(dx)*.82;
-        const up=held&8 ? dy<-.30 : vertical && dy<0;
-        const crouch=held&4 ? dy>.30 : vertical && dy>0;
-        if(up && !(held&8))pulses|=16;
-        held=(dx<-.25?1:dx>.25?2:0)|(up?8:crouch?4:0);
+        // Only the jump button can jump. Keep a dead zone for crouching.
+        const crouch=held&4 ? dy>.30 : dy>=threshold && dy>=Math.abs(dx)*.82;
+        held=(dx<-.25?1:dx>.25?2:0)|(crouch?4:0);
         draw();
     }
     function release(e){
+        if(moviePointer===e.pointerId){
+            if(e.type==='pointerup') pulses|=performance.now()-movieStart>=1000?32768:16384;
+            moviePointer=null;
+        }
         if(stick && stick.id===e.pointerId){stick=null;held=0}
         pressed.delete(e.pointerId);draw();
     }
-    function reset(){pressed.clear();stick=null;held=pulses=0;draw()}
+    function reset(){moviePointer=null;pressed.clear();stick=null;held=pulses=0;draw()}
     cv.onpointerdown=down;cv.onpointermove=motion;
     cv.onpointerup=cv.onpointercancel=cv.onlostpointercapture=release;
     window.addEventListener('blur',reset);
@@ -114,11 +127,15 @@ function createTouchPad(cv, items, threshold) {
     return {
         reset,
         dispose(){window.removeEventListener('blur',reset);window.removeEventListener('resize',reset)},
-        poll(next){
+        poll(next,available){
+            if(canUse!==!!available){canUse=!!available;draw()}
             if(mode!==next){
                 mode=next;cv.hidden=!mode;cv.style.display=mode?'block':'none';reset();
             }
-            const result=held|pulses;pulses=0;return result;
+            let result=held|pulses;
+            for(const action of pressed.values()) if(action==='jump') result|=8;
+            if(moviePointer!==null) result|=8192;
+            pulses=0;return result;
         }
     };
 }
@@ -128,6 +145,42 @@ if(navigator.maxTouchPoints && document.getElementById('game')){
     pad.width=1200;pad.height=675;pad.hidden=true;
     pad.style.cssText='position:fixed;inset:0;margin:auto;display:none;background:transparent;touch-action:none;user-select:none';
     document.getElementById('game').after(pad);
-    const controls=createTouchPad(pad,[{"id":"move","x":134,"y":547,"d":214,"alpha":40,"on":true},{"id":"attack","x":1084,"y":569,"d":203,"alpha":85,"on":true},{"id":"block","x":891,"y":598,"d":121,"alpha":85,"on":true},{"id":"dash","x":942,"y":460,"d":118,"alpha":85,"on":true},{"id":"use","x":470,"y":518,"d":86,"alpha":85,"on":true},{"id":"pause","x":1148,"y":42,"d":56,"alpha":85,"on":true},{"id":"heal","x":795,"y":590,"d":78,"alpha":85,"on":false}],.65);
-    window.utmTouch=mode=>controls.poll(mode);
+    const controls=createTouchPad(pad,[
+        {"id":"move","x":134,"y":547,"d":214,"alpha":40,"on":true},
+        {"id":"attack","x":1078,"y":560,"d":203,"alpha":85,"on":true},
+        {"id":"block","x":885,"y":591,"d":120,"alpha":85,"on":true},
+        {"id":"dash","x":936,"y":445,"d":120,"alpha":85,"on":true},
+        {"id":"jump","x":1079,"y":379,"d":120,"alpha":85,"on":true},
+        {"id":"use","x":470,"y":518,"d":86,"alpha":85,"on":true},
+        {"id":"pause","x":1148,"y":42,"d":56,"alpha":85,"on":true},
+        {"id":"heal","x":795,"y":590,"d":78,"alpha":85,"on":false}
+    ],.65);
+    window.utmTouch=(mode,canUse)=>4096|controls.poll(mode,canUse);
+
+    // Convert device gravity to screen axes, relative to the player's neutral grip.
+    const tilt=window.utmTilt=[0,0];
+    let neutral=null;
+    function orient(e){
+        if(!Number.isFinite(e.beta)||!Number.isFinite(e.gamma))return;
+        const rad=Math.PI/180, b=e.beta*rad, g=e.gamma*rad;
+        const angle=(screen.orientation?.angle ?? window.orientation ?? 0)*rad;
+        const x=Math.cos(b)*Math.sin(g), y=Math.sin(b);
+        const sx=x*Math.cos(angle)+y*Math.sin(angle);
+        const sy=y*Math.cos(angle)-x*Math.sin(angle);
+        if(!neutral || neutral.angle!==angle)neutral={sx,sy,angle};
+        const clamp=v=>Math.max(-.36,Math.min(.36,v*1.6));
+        tilt[0]=clamp(sx-neutral.sx);
+        tilt[1]=clamp(sy-neutral.sy);
+    }
+    const sensor=window.DeviceOrientationEvent;
+    if(sensor && !matchMedia('(prefers-reduced-motion: reduce)').matches){
+        if(typeof sensor.requestPermission==='function'){
+            document.addEventListener('pointerup',async ()=>{
+                try{
+                    if(await sensor.requestPermission()==='granted')
+                        window.addEventListener('deviceorientation',orient);
+                }catch{ /* Keep the menu still when permission is unavailable. */ }
+            },{once:true,capture:true});
+        }else window.addEventListener('deviceorientation',orient);
+    }
 }
